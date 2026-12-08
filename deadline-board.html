@@ -161,6 +161,13 @@
   }
   .tnum[draggable="true"]{cursor:grab;user-select:none}
   .tnum[draggable="true"]:active{cursor:grabbing}
+  .move{display:flex;flex-direction:column;gap:2px;flex:none}
+  .mbtn{
+    width:18px;height:12px;padding:0;border-radius:4px;background:#edf1f8;color:#6f7a8f;
+    font-size:8px;line-height:1;display:grid;place-items:center;transition:background .12s,color .12s;
+  }
+  .mbtn:hover:not(:disabled){background:var(--accent);color:#fff}
+  .mbtn:disabled{opacity:.3;cursor:default}
   .card.dragging{opacity:.4}
   .card.drop-before::after,.card.drop-after::after{
     content:"";position:absolute;left:14px;right:14px;height:3px;border-radius:99px;background:var(--accent);z-index:2;
@@ -369,6 +376,8 @@
     .quad-body{padding:9px;border-radius:13px;gap:10px}
     .quad-sub{display:none}
     .quads{grid-template-columns:1fr}
+    .mbtn{width:24px;height:16px;font-size:9px;border-radius:4px}
+    .move{gap:3px}
     .title{font-size:15px}
     .search{width:100%;order:5}
     .hintbar{display:none}
@@ -447,7 +456,7 @@
       <option value="progress">进度：低 → 高</option>
     </select>
   </div>
-  <p class="hintbar">拖任务左上角编号可调整同象限顺序 · 点 ✎ 可改象限 · 小任务进度自动汇总 · 备注自动保存</p>
+  <p class="hintbar">拖编号或用卡片上的 ▲▼ 调整同象限顺序 · 点 ✎ 可改象限 · 小任务进度自动汇总 · 备注自动保存</p>
 
   <main id="list" class="list" aria-live="polite"></main>
   <div id="empty" class="empty" hidden></div>
@@ -555,6 +564,11 @@
   var saveTimer = null;
   var openNotes = {};
   var demoMode = false;
+  var storage = { mode: 'local', rev: 0, updatedAt: null, error: null };
+  var editSeq = 0;
+  var localDirty = false;
+  var pushing = false;
+  var pushTimer = null;
 
   function normalize(data){
     var out = { version: 1, tasks: [] };
@@ -615,9 +629,52 @@
     }
   }
 
+  function saveLocal(){
+    localStorage.setItem(KEY, JSON.stringify(state));
+  }
+
+  /* ---------------- storage: local or sync server ---------------- */
+  function connectServer(){
+    if (location.protocol === 'file:') return Promise.resolve(false);
+    return fetch('api/data?t=' + Date.now(), { cache: 'no-store' })
+      .then(function(r){
+        if (r.status === 204) {
+          storage.mode = 'server';
+          storage.rev = 0;
+          var local = load();
+          if (local.tasks.length) {
+            state = local;
+            saveNow();
+          }
+          return true;
+        }
+        if (!r.ok) return false;
+        return r.json().then(function(j){
+          if (!j || typeof j.rev !== 'number' || !j.data) return false;
+          storage.mode = 'server';
+          storage.rev = j.rev;
+          storage.updatedAt = j.updatedAt || null;
+          state = normalize(j.data);
+          return true;
+        });
+      })
+      .catch(function(){ return false; });
+  }
+
   function saveNow(){
+    editSeq++;
+    if (storage.mode === 'server') {
+      try { saveLocal(); } catch (e) {}
+      demoMode = false;
+      localDirty = true;
+      lastSaved = new Date();
+      renderSaveState();
+      clearTimeout(pushTimer);
+      pushTimer = setTimeout(function(){ pushTimer = null; pushNow(); }, 250);
+      return;
+    }
     try {
-      localStorage.setItem(KEY, JSON.stringify(state));
+      saveLocal();
       lastSaved = new Date();
       demoMode = false;
       renderSaveState();
@@ -625,12 +682,83 @@
       toast('保存失败：浏览器存储不可用或空间已满');
     }
   }
+
+  function pushNow(){
+    if (storage.mode !== 'server' || pushing) return;
+    var mySeq = editSeq;
+    pushing = true;
+    fetch('api/data', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: state, baseRev: storage.rev })
+    })
+      .then(function(r){
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function(j){
+        storage.rev = j.rev;
+        storage.updatedAt = j.updatedAt || null;
+        storage.error = null;
+        lastSaved = new Date();
+        if (editSeq === mySeq) localDirty = false;
+      })
+      .catch(function(err){
+        storage.error = (err && err.message) ? err.message : '网络错误';
+        localDirty = true;
+      })
+      .then(function(){
+        pushing = false;
+        renderSaveState();
+        if (localDirty) {
+          clearTimeout(pushTimer);
+          pushTimer = setTimeout(function(){ pushTimer = null; pushNow(); }, 1500);
+        }
+      });
+  }
+
+  function pullNow(){
+    if (storage.mode !== 'server' || pushing || localDirty) return;
+    if (!$('#overlay').hidden) return;
+    var active = document.activeElement;
+    if (active && active.closest && active.closest('.card') &&
+        (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) return;
+    fetch('api/data?t=' + Date.now(), { cache: 'no-store' })
+      .then(function(r){
+        if (r.status === 204) return null;
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function(j){
+        if (!j || typeof j.rev !== 'number') return;
+        if (j.rev === storage.rev) return;
+        storage.rev = j.rev;
+        storage.updatedAt = j.updatedAt || null;
+        storage.error = null;
+        state = normalize(j.data || { tasks: [] });
+        render();
+      })
+      .catch(function(err){
+        storage.error = (err && err.message) ? err.message : '网络错误';
+        renderSaveState();
+      });
+  }
+
   function scheduleSave(){
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveNow, 220);
   }
+
   function renderSaveState(){
     var el = $('#saveState');
+    if (storage.mode === 'server') {
+      if (storage.error) { el.textContent = '同步失败，重试中…'; return; }
+      if (localDirty || pushing) { el.textContent = '同步中…'; return; }
+      var d = lastSaved || (storage.updatedAt ? new Date(storage.updatedAt) : null);
+      if (!d) { el.textContent = '已连接电脑同步'; return; }
+      el.textContent = '已同步 · ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+      return;
+    }
     if (demoMode) { el.textContent = '示例数据（改动后才保存）'; return; }
     if (!lastSaved) { el.textContent = '尚未修改'; return; }
     el.textContent = '已自动保存 ' + pad(lastSaved.getHours()) + ':' + pad(lastSaved.getMinutes()) + ':' + pad(lastSaved.getSeconds());
@@ -801,7 +929,7 @@
       '</div>';
   }
 
-  function cardHTML(t, idx){
+  function cardHTML(t, idx, total){
     var p = eff(t);
     var b = badgeInfo(t);
     var subs = t.subtasks.map(function(s, i){ return subHTML(t, s, i); }).join('');
@@ -814,6 +942,10 @@
       '<article class="card' + (p >= 100 ? ' done' : '') + '" data-id="' + t.id + '">' +
         '<div class="card-head">' +
           '<span class="tnum" draggable="' + (canDrag ? 'true' : 'false') + '" title="' + (canDrag ? '拖动调整同象限顺序' : '切换到「手动排序」后可拖动') + '">' + pad(idx + 1) + '</span>' +
+          (canDrag && total > 1 ? '<div class="move">' +
+            '<button class="mbtn" type="button" data-act="move-up" title="上移"' + (idx === 0 ? ' disabled' : '') + ' aria-label="上移">▲</button>' +
+            '<button class="mbtn" type="button" data-act="move-down" title="下移"' + (idx >= total - 1 ? ' disabled' : '') + ' aria-label="下移">▼</button>' +
+          '</div>' : '') +
           '<h3 class="title">' + esc(t.title) + '</h3>' +
           '<span class="badge ' + b.cls + '" data-role="badge">' + b.text + '</span>' +
           '<div class="tools">' +
@@ -891,7 +1023,7 @@
     var filtered = filter !== 'all' || query.trim();
     var body;
     if (tasks.length) {
-      body = tasks.map(function(t, i){ return cardHTML(t, i); }).join('');
+      body = tasks.map(function(t, i){ return cardHTML(t, i, tasks.length); }).join('');
     } else {
       body = '<p class="quad-empty">' + (filtered ? '该象限暂无符合条件的任务' : '暂无任务，新建时选这个象限') + '</p>';
     }
@@ -1063,6 +1195,12 @@
         case 'edit':
           if (task) openModal(task.id);
           return;
+        case 'move-up':
+          if (task) moveBy(task.id, -1);
+          return;
+        case 'move-down':
+          if (task) moveBy(task.id, 1);
+          return;
         case 'del-task':
           if (!task) return;
           if (confirm('删除任务「' + task.title + '」？小任务和备注会一起删除。')) {
@@ -1124,14 +1262,27 @@
 
   /* ---------------- drag to reorder (same quadrant) ---------------- */
   var dragId = null;
+  function moveBy(id, delta){
+    var t = getTask(id);
+    if (!t) return;
+    var q = quadOf(t);
+    var list = state.tasks.filter(function(x){ return quadOf(x) === q; })
+      .sort(function(a, b){ return (a.order - b.order) || (a.createdAt - b.createdAt); });
+    var i = list.indexOf(t);
+    var j = i + delta;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    list.splice(i, 1);
+    list.splice(j, 0, t);
+    list.forEach(function(x, k){ x.order = k; });
+    render(); scheduleSave();
+  }
   function clearDropMarks(){
     $$('.card.drop-before,.card.drop-after').forEach(function(c){
       c.classList.remove('drop-before');
       c.classList.remove('drop-after');
     });
   }
-  function moveTask(id, targetId, before){
-    var dragged = getTask(id);
+  function moveTask(id, targetId, before){    var dragged = getTask(id);
     var target = getTask(targetId);
     if (!dragged || !target) return;
     var q = quadOf(dragged);
@@ -1480,14 +1631,26 @@
   }
 
   $('#todayText').textContent = fmtToday();
-  state = load();
-  if (!state.tasks.length && /[?&]demo=1\b/.test(location.search)) {
-    state = sampleData();
-    demoMode = true;
+
+  function boot(){
+    if (/[?&]demo=1\b/.test(location.search)) {
+      state = sampleData();
+      demoMode = true;
+      render();
+      tick();
+      setInterval(tick, 1000);
+      return;
+    }
+    connectServer().then(function(connected){
+      if (!connected) state = load();
+      render();
+      tick();
+      setInterval(tick, 1000);
+      if (connected) setInterval(pullNow, 3000);
+    });
   }
-  render();
-  tick();
-  setInterval(tick, 1000);
+
+  boot();
 })();
 </script>
 </body>
