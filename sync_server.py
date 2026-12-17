@@ -22,12 +22,15 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(BASE, "data.json")
+APP_ID = "deadline-board"
 LOCK = threading.Lock()
 STATE = {"rev": 0, "updatedAt": None, "data": None}
 
@@ -71,6 +74,39 @@ def lan_ip():
         sock.close()
 
 
+def candidate_ips():
+    ips = []
+    primary = lan_ip()
+    if primary and primary != "127.0.0.1":
+        ips.append(primary)
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if ip.startswith("127.") or ip.startswith("169.254.") or ip in ips:
+                continue
+            ips.append(ip)
+    except OSError:
+        pass
+    return ips or ["127.0.0.1"]
+
+
+def already_running(port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.5) as resp:
+            return json.loads(resp.read().decode("utf-8")).get("app") == APP_ID
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def find_running(start, count=10):
+    ports = list(range(start, start + count))
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        results = list(pool.map(already_running, ports))
+    for candidate, running in zip(ports, results):
+        if running:
+            return candidate
+    return None
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=BASE, **kwargs)
@@ -94,6 +130,10 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == "/api/health":
+            with LOCK:
+                self._send_json(200, {"app": APP_ID, "rev": STATE["rev"]})
+            return
         if path == "/api/data":
             with LOCK:
                 if STATE["data"] is None:
@@ -137,6 +177,15 @@ def main():
     port = int(args[0]) if args else 8000
     open_browser = "--no-open" not in sys.argv
 
+    running = find_running(port)
+    if running:
+        print(f"服务已经在运行： http://localhost:{running}")
+        print("直接打开这个地址即可，不需要重复启动。")
+        sys.stdout.flush()
+        if open_browser:
+            webbrowser.open(f"http://localhost:{running}/")
+        return 0
+
     load_state()
     server = None
     chosen = port
@@ -152,16 +201,19 @@ def main():
         print("换一个端口试试：python sync_server.py 8080")
         return 1
 
-    ip = lan_ip()
+    ips = candidate_ips()
     print("=" * 52)
     print("  Deadline 看板 · 本地同步服务已启动")
     print("=" * 52)
     print(f"  电脑打开：  http://localhost:{chosen}")
-    print(f"  手机打开：  http://{ip}:{chosen}")
+    print(f"  手机打开：  http://{ips[0]}:{chosen}")
+    for extra in ips[1:]:
+        print(f"     （备用）  http://{extra}:{chosen}")
     print(f"  数据文件：  {DATA_FILE}")
     print("  手机需和电脑连同一个 Wi-Fi；首次启动如弹出防火墙提示，请允许。")
     print("  关闭这个窗口即停止服务。")
     print("=" * 52)
+    sys.stdout.flush()
 
     if open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(f"http://localhost:{chosen}/")).start()
