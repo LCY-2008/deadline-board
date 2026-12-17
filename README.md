@@ -63,6 +63,27 @@
 - 服务器模式：数据在 `data.json`，可直接复制这个文件做备份；它已被 `.gitignore` 排除，不会误提交
 - 两种模式都可以用「导出」保存 JSON 快照
 
+## 版本存档（Git）
+
+项目已接入 Git，并托管在 GitHub：<https://github.com/LCY-2008/deadline-board>
+
+每次改完，双击项目目录里的 **`保存更新.bat`**：
+
+1. 自动暂存项目文件（不会把 `data.json` 或私人文档提交进去）
+2. 生成一条带时间的提交，例如 `update: 2026-12-17 13:30`
+3. 自动推送到 GitHub
+
+没有改动时不会产生空提交；推送失败（比如没开 VPN）时本地存档仍然保留，联网后再双击一次即可补推。
+
+常用命令：
+
+```bash
+git log --oneline          # 看历史存档
+git status                 # 看当前改动
+git diff                   # 看具体改了什么
+git checkout <commit> -- deadline-board.html   # 把某个文件恢复到某个版本
+```
+
 ## 技术栈
 
 - HTML5 + CSS3 + 原生 JavaScript（ES5 写法，无框架、无构建）
