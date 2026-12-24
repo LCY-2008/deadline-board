@@ -28,7 +28,20 @@ $files = @(
 & $git add -- $files 2>$null
 $changed = & $git status --porcelain -- $files
 if (-not $changed) {
-  Write-Host "没有需要存档的改动。"
+  $ahead = 0
+  try { $ahead = [int](& $git rev-list --count origin/main..HEAD 2>$null) } catch { $ahead = 0 }
+  if ($ahead -gt 0) {
+    Write-Host ("本地有 " + $ahead + " 条存档尚未推送，尝试推送……")
+    $env:GIT_TERMINAL_PROMPT = "0"
+    $null = & $git push origin main 2>&1
+    if ($LASTEXITCODE -eq 0) {
+      Write-Host "已推送到 GitHub。"
+    } else {
+      Write-Host "推送失败（一般是网络或 VPN）。联网后再运行一次本脚本即可推送。"
+    }
+  } else {
+    Write-Host "没有需要存档的改动。"
+  }
   exit 0
 }
 
