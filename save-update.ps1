@@ -1,4 +1,4 @@
-﻿param([string]$Message = "")
+param([string]$Message = "")
 
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -20,8 +20,6 @@ $files = @(
   "README.md",
   "LICENSE",
   ".gitignore",
-  "sync_server.py",
-  "启动看板.bat",
   "save-update.ps1",
   "保存更新.bat",
   "deadline-board-preview.png"

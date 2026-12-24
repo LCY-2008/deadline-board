@@ -2,5 +2,3 @@
 .DS_Store
 Thumbs.db
 .browser/
-data.json
-__pycache__/
