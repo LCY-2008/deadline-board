@@ -112,6 +112,16 @@
   }
   select:focus{border-color:#b9c9f5;box-shadow:0 0 0 3px rgba(47,92,224,.12)}
   .hintbar{font-size:11.5px;color:var(--ink-3);padding:0 0 12px;margin-top:-4px}
+  .calendar-hint{
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    margin:0 0 14px;padding:9px 12px;border:1px solid #dbe4fb;border-radius:12px;
+    background:#f4f8ff;font-size:12px;color:var(--ink-2);
+  }
+  .hint-actions{margin-left:auto;display:flex;align-items:center;gap:8px}
+  .hint-link{color:var(--primary);font-weight:600;font-size:12px;padding:2px 4px;border-radius:6px}
+  .hint-link:hover{opacity:.75}
+  .hint-dismiss{color:var(--ink-3);font-size:12px;padding:2px 4px}
+  .hint-dismiss:hover{color:var(--ink)}
 
   /* ---------- cards ---------- */
   .list{display:flex;flex-direction:column;gap:14px}
@@ -305,6 +315,14 @@
   .modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:22px}
   .confirm-modal{width:min(420px,100%)}
   .confirm-modal .tip{font-size:13px;color:var(--ink-2);margin-top:10px;line-height:1.6;overflow-wrap:anywhere}
+  .help-modal{width:min(560px,100%);max-height:calc(100vh - 40px);overflow-y:auto;font-size:13px}
+  .help-modal p{margin:8px 0;line-height:1.7;color:var(--ink-2)}
+  .help-modal h3{font-size:13px;font-weight:700;margin:16px 0 2px;color:var(--ink)}
+  .help-modal ol,.help-modal ul{margin:6px 0 0;padding-left:20px;color:var(--ink-2);line-height:1.75}
+  .help-modal li{margin:2px 0}
+  .help-modal code{background:#eef2fa;border-radius:4px;padding:1px 5px;font-size:12px}
+  .help-check{display:flex;align-items:center;gap:7px;margin-top:18px;font-size:12.5px;color:var(--ink-2);cursor:pointer}
+  .help-check input{accent-color:var(--primary)}
   @keyframes fade{from{opacity:0}to{opacity:1}}
   @keyframes pop{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
 
@@ -356,7 +374,8 @@
     <div class="top-actions">
       <button class="btn ghost" id="btnImport" type="button">导入</button>
       <button class="btn ghost" id="btnExport" type="button">导出</button>
-      <button class="btn ghost" id="btnIcs" type="button" title="导出 .ics 日历文件，导入 Windows 日历">导出日程</button>
+      <button class="btn ghost" id="btnIcs" type="button" title="导出 .ics 日历文件，导入 Windows 日历">把任务导出到日历</button>
+      <button class="btn ghost" id="btnHelp" type="button" data-act="open-calendar-help">使用帮助</button>
       <button class="btn primary" id="btnNew" type="button" data-act="new">＋ 新建任务</button>
       <input type="file" id="fileInput" accept="application/json,.json" hidden>
     </div>
@@ -402,6 +421,14 @@
   </div>
   <p class="hintbar">进度拉到 100% 会确认是否完成 · 手动排序下用 ▲▼ 调整进行中顺序 · 小任务进度自动汇总 · 备注自动保存</p>
 
+  <div class="calendar-hint" id="calendarHint" hidden>
+    <span>🗓️ 任务可以导入 Windows 日历，提前 1 周、3 天、1 天提醒你。</span>
+    <span class="hint-actions">
+      <button class="hint-link" type="button" data-act="open-calendar-help">查看帮助</button>
+      <button class="hint-dismiss" type="button" data-act="dismiss-calendar-hint">不再提示</button>
+    </span>
+  </div>
+
   <main id="list" class="list" aria-live="polite"></main>
   <div id="empty" class="empty" hidden></div>
 
@@ -445,6 +472,40 @@
   </div>
 </div>
 
+<div class="overlay" id="helpOverlay" hidden>
+  <div class="modal help-modal" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <h2 id="helpTitle">把任务加入 Windows 日历</h2>
+    <p>把任务导入 Windows 11 自带的「日历」后，即使关掉浏览器，电脑也会按时提醒你。</p>
+    <h3>导入步骤</h3>
+    <ol>
+      <li>点右上角「把任务导出到日历」，浏览器会下载一个 <code>.ics</code> 文件（通常在「下载」文件夹里）。</li>
+      <li>双击这个 <code>.ics</code> 文件；如果 Windows 询问用哪个应用打开，选择「日历」或「Outlook」。</li>
+      <li>在弹出窗口里确认导入。如果没有弹出窗口，可以打开「日历」或「Outlook」，在菜单或设置里找到「导入」，再选择刚下载的文件。</li>
+      <li>打开日历，看到以任务名命名的日程，就说明导入成功了。</li>
+    </ol>
+    <h3>提醒时间</h3>
+    <p>每个未完成的任务会生成 3 条日程：</p>
+    <ul>
+      <li>截止事件：提前 1 天提醒</li>
+      <li>「还有 7 天」事件：在截止前 7 天提醒</li>
+      <li>「还有 3 天」事件：在截止前 3 天提醒</li>
+    </ul>
+    <p>Windows 日历的每个日程只能保留一条提醒，所以同一个任务会出现 3 条日程，这是正常的。</p>
+    <h3>注意事项</h3>
+    <ul>
+      <li>已完成的任务不会导出。</li>
+      <li>如果任务距离截止不足 7 天或 3 天，对应的提醒日程会被跳过。</li>
+      <li>导出的是当前任务的快照；修改任务后，需要重新导出并导入一次。</li>
+      <li>重新导入可能产生重复日程；如出现重复，请先在日历里删除旧的 Deadline 看板日程。</li>
+      <li>小任务的截止日期暂不单独生成日程。</li>
+    </ul>
+    <label class="help-check"><input type="checkbox" id="helpShowHint"> 打开看板时显示日历提示</label>
+    <div class="modal-actions">
+      <button class="btn primary" type="button" id="helpClose">知道了</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -452,6 +513,7 @@
   'use strict';
 
   var KEY = 'dsh.deadline.board.v1';
+  var HINT_KEY = 'dsh.deadline.calendarHint.v1';
   var DAY = 86400000;
   var PALETTE = ['#2f5ce0','#c2410c','#0b7d5f','#7e3af2','#0369a1','#c0292e','#9a6a00','#0f5f56'];
   var WD = ['周日','周一','周二','周三','周四','周五','周六'];
@@ -1028,6 +1090,31 @@
   $('#confirmYes').addEventListener('click', handleConfirmYes);
   $('#confirmNo').addEventListener('click', handleConfirmNo);
 
+  /* ---------------- calendar guidance ---------------- */
+  function hintEnabled(){
+    try { return localStorage.getItem(HINT_KEY) !== '0'; } catch (e) { return true; }
+  }
+  function setHintEnabled(on){
+    try { localStorage.setItem(HINT_KEY, on ? '1' : '0'); } catch (e) {}
+    var el = $('#calendarHint');
+    if (el) el.hidden = !on;
+  }
+  function openHelp(){
+    var cb = $('#helpShowHint');
+    if (cb) cb.checked = hintEnabled();
+    $('#helpOverlay').hidden = false;
+    document.body.classList.add('locked');
+    setTimeout(function(){ $('#helpClose').focus(); }, 30);
+  }
+  function closeHelp(){
+    $('#helpOverlay').hidden = true;
+    if ($('#overlay').hidden && $('#confirmOverlay').hidden) document.body.classList.remove('locked');
+  }
+  $('#helpClose').addEventListener('click', closeHelp);
+  $('#helpShowHint').addEventListener('change', function(e){
+    setHintEnabled(e.target.checked);
+  });
+
   /* ---------------- events ---------------- */
   document.addEventListener('click', function(e){
     var tab = e.target.closest('.tab');
@@ -1056,6 +1143,12 @@
           saveNow();
           render();
           toast('已载入示例，可随意改或删除');
+          return;
+        case 'open-calendar-help':
+          openHelp();
+          return;
+        case 'dismiss-calendar-hint':
+          setHintEnabled(false);
           return;
         case 'reset':
           filter = 'active'; query = ''; $('#search').value = '';
@@ -1147,6 +1240,7 @@
     if (e.target.id === 'confirmOverlay') {
       if (confirmMode === 'ask') handleConfirmNo(); else closeConfirm();
     }
+    if (e.target.id === 'helpOverlay') closeHelp();
   });
 
   document.addEventListener('input', function(e){
@@ -1300,6 +1394,7 @@
 
   document.addEventListener('keydown', function(e){
     if (e.key !== 'Escape') return;
+    if (!$('#helpOverlay').hidden) { closeHelp(); return; }
     if (!$('#confirmOverlay').hidden) {
       if (confirmMode === 'ask') handleConfirmNo(); else closeConfirm();
       return;
@@ -1539,6 +1634,7 @@
   render();
   tick();
   setInterval(tick, 1000);
+  $('#calendarHint').hidden = !hintEnabled();
 })();
 </script>
 </body>
