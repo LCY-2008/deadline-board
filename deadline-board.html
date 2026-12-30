@@ -132,6 +132,13 @@
     flex:none;width:24px;height:24px;border-radius:7px;background:var(--accent);color:#fff;
     font-size:11px;font-weight:700;display:grid;place-items:center;font-variant-numeric:tabular-nums;
   }
+  .move{display:flex;flex-direction:column;gap:2px;flex:none}
+  .mbtn{
+    width:18px;height:12px;padding:0;border-radius:4px;background:#edf1f8;color:#6f7a8f;
+    font-size:8px;line-height:1;display:grid;place-items:center;transition:background .12s,color .12s;
+  }
+  .mbtn:hover:not(:disabled){background:var(--accent);color:#fff}
+  .mbtn:disabled{opacity:.3;cursor:default}
   .title{flex:1;min-width:0;font-size:16px;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
   .tools{display:flex;gap:2px;flex:none;opacity:0;transition:opacity .15s}
   .card:hover .tools,.card:focus-within .tools{opacity:1}
@@ -296,6 +303,8 @@
   .field input:focus,.field textarea:focus{border-color:#b9c9f5;background:#fff;box-shadow:0 0 0 3px rgba(47,92,224,.1)}
   .field textarea{resize:vertical;min-height:74px;line-height:1.6;font-size:13px}
   .modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:22px}
+  .confirm-modal{width:min(420px,100%)}
+  .confirm-modal .tip{font-size:13px;color:var(--ink-2);margin-top:10px;line-height:1.6;overflow-wrap:anywhere}
   @keyframes fade{from{opacity:0}to{opacity:1}}
   @keyframes pop{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
 
@@ -312,6 +321,8 @@
     .stats{grid-template-columns:repeat(2,1fr);gap:10px}
     .stat .v{font-size:21px}
     .card{padding:15px 14px 4px 18px;border-radius:14px}
+    .mbtn{width:24px;height:16px;font-size:9px;border-radius:4px}
+    .move{gap:3px}
     .title{font-size:15px}
     .search{width:100%;order:5}
     .hintbar{display:none}
@@ -376,21 +387,20 @@
 
   <div class="toolbar">
     <div class="tabs" id="tabs" role="tablist" aria-label="筛选">
-      <button class="tab active" type="button" data-filter="all" role="tab">全部<span class="n" data-count="all">0</span></button>
-      <button class="tab" type="button" data-filter="active" role="tab">进行中<span class="n" data-count="active">0</span></button>
-      <button class="tab" type="button" data-filter="overdue" role="tab">已逾期<span class="n" data-count="overdue">0</span></button>
+      <button class="tab active" type="button" data-filter="active" role="tab">进行中<span class="n" data-count="active">0</span></button>
       <button class="tab" type="button" data-filter="done" role="tab">已完成<span class="n" data-count="done">0</span></button>
     </div>
     <div class="spacer"></div>
     <input class="search" id="search" type="search" placeholder="搜索任务 / 备注 / 小任务" aria-label="搜索">
     <select id="sort" aria-label="排序">
+      <option value="manual">手动排序（▲▼）</option>
       <option value="deadline">截止时间：近 → 远</option>
       <option value="deadline-desc">截止时间：远 → 近</option>
       <option value="new">最近添加</option>
       <option value="progress">进度：低 → 高</option>
     </select>
   </div>
-  <p class="hintbar">拖动滑块或直接输入百分比 · 小任务进度会自动汇总成总进度（点「自动汇总」可改手动）· 备注自动保存</p>
+  <p class="hintbar">进度拉到 100% 会确认是否完成 · 手动排序下用 ▲▼ 调整进行中顺序 · 小任务进度自动汇总 · 备注自动保存</p>
 
   <main id="list" class="list" aria-live="polite"></main>
   <div id="empty" class="empty" hidden></div>
@@ -422,6 +432,17 @@
       <button class="btn primary" type="submit" id="modalSubmit">保存</button>
     </div>
   </form>
+</div>
+
+<div class="overlay" id="confirmOverlay" hidden>
+  <div class="modal confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle">确认任务已经完成吗？</h2>
+    <p class="tip" id="confirmText"></p>
+    <div class="modal-actions">
+      <button class="btn" type="button" id="confirmNo">否</button>
+      <button class="btn primary" type="button" id="confirmYes">是</button>
+    </div>
+  </div>
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -462,14 +483,16 @@
 
   /* ---------------- state & storage ---------------- */
   var state = { version: 1, tasks: [] };
-  var filter = 'all';
-  var sort = 'deadline';
+  var filter = 'active';
+  var sort = 'manual';
   var query = '';
   var editingId = null;
   var lastSaved = null;
   var saveTimer = null;
   var openNotes = {};
   var demoMode = false;
+  var pendingCompletion = null;
+  var confirmMode = 'ask';
 
   function normalize(data){
     var out = { version: 1, tasks: [] };
@@ -487,6 +510,7 @@
         note: typeof t.note === 'string' ? t.note : '',
         progress: clamp(t.progress),
         manual: !!t.manual,
+        order: isFinite(Number(t.order)) ? Number(t.order) : out.tasks.length,
         color: color,
         createdAt: Number(t.createdAt) || Date.now(),
         subtasks: Array.isArray(t.subtasks) ? t.subtasks.filter(function(s){
@@ -565,6 +589,11 @@
       if ((count[PALETTE[i]] || 0) < (count[best] || 0)) best = PALETTE[i];
     }
     return best;
+  }
+  function nextOrder(){
+    var max = -1;
+    state.tasks.forEach(function(t){ if (isFinite(t.order) && t.order > max) max = t.order; });
+    return max + 1;
   }
 
   function toLocalInput(d){
@@ -651,13 +680,8 @@
 
   function visibleTasks(){
     var arr = state.tasks.slice();
-    if (filter === 'active') arr = arr.filter(function(t){ return eff(t) < 100; });
-    else if (filter === 'overdue') arr = arr.filter(function(t){
-      if (eff(t) >= 100 || !t.deadline) return false;
-      var d = new Date(t.deadline).getTime();
-      return !isNaN(d) && d < Date.now();
-    });
-    else if (filter === 'done') arr = arr.filter(function(t){ return eff(t) >= 100; });
+    if (filter === 'done') arr = arr.filter(function(t){ return eff(t) >= 100; });
+    else arr = arr.filter(function(t){ return eff(t) < 100; });
 
     var q = query.trim().toLowerCase();
     if (q) {
@@ -673,7 +697,8 @@
       var v = new Date(t.deadline).getTime();
       return isNaN(v) ? Infinity : v;
     }
-    if (sort === 'deadline') arr.sort(function(a, b){ return dl(a) - dl(b) || a.createdAt - b.createdAt; });
+    if (sort === 'manual') arr.sort(function(a, b){ return (a.order - b.order) || (a.createdAt - b.createdAt); });
+    else if (sort === 'deadline') arr.sort(function(a, b){ return dl(a) - dl(b) || a.createdAt - b.createdAt; });
     else if (sort === 'deadline-desc') arr.sort(function(a, b){ return dl(b) - dl(a); });
     else if (sort === 'new') arr.sort(function(a, b){ return b.createdAt - a.createdAt; });
     else if (sort === 'progress') arr.sort(function(a, b){ return eff(a) - eff(b); });
@@ -700,18 +725,23 @@
       '</div>';
   }
 
-  function cardHTML(t, idx){
+  function cardHTML(t, idx, total){
     var p = eff(t);
     var b = badgeInfo(t);
     var subs = t.subtasks.map(function(s, i){ return subHTML(t, s, i); }).join('');
     var noteLen = t.note.trim().length;
     var open = !!openNotes[t.id];
     var cdCls = 'countdown' + (b.cls === 'overdue' ? ' overdue' : '');
+    var canMove = filter === 'active' && sort === 'manual' && !query.trim();
 
     return '' +
       '<article class="card' + (p >= 100 ? ' done' : '') + '" data-id="' + t.id + '" style="--accent:' + t.color + '">' +
         '<div class="card-head">' +
           '<span class="tnum">' + pad(idx + 1) + '</span>' +
+          (canMove && total > 1 ? '<div class="move">' +
+            '<button class="mbtn" type="button" data-act="move-up" title="上移"' + (idx === 0 ? ' disabled' : '') + ' aria-label="上移">▲</button>' +
+            '<button class="mbtn" type="button" data-act="move-down" title="下移"' + (idx >= total - 1 ? ' disabled' : '') + ' aria-label="下移">▼</button>' +
+          '</div>' : '') +
           '<h3 class="title">' + esc(t.title) + '</h3>' +
           '<span class="badge ' + b.cls + '" data-role="badge">' + b.text + '</span>' +
           '<div class="tools">' +
@@ -778,10 +808,27 @@
           '<button class="btn" type="button" data-act="sample">载入示例看看效果</button>' +
         '</div>';
     }
+    if (kind === 'no-active') {
+      var hasDone = state.tasks.some(function(t){ return eff(t) >= 100; });
+      return '<div class="big" aria-hidden="true">🎉</div>' +
+        '<h2>进行中暂时没有任务</h2>' +
+        '<p>已完成的任务可以在「已完成」里查看。</p>' +
+        '<div class="empty-actions">' +
+          (hasDone
+            ? '<button class="btn primary" type="button" data-act="goto-done">查看已完成</button>'
+            : '<button class="btn primary" type="button" data-act="new">＋ 新建任务</button>') +
+        '</div>';
+    }
+    if (kind === 'no-done') {
+      return '<div class="big" aria-hidden="true">🗂️</div>' +
+        '<h2>还没有已完成的任务</h2>' +
+        '<p>进度拉到 100% 并确认完成后，任务会出现在这里。</p>' +
+        '<div class="empty-actions"><button class="btn" type="button" data-act="goto-active">返回进行中</button></div>';
+    }
     return '<div class="big" aria-hidden="true">🔍</div>' +
-      '<h2>没有符合条件的任务</h2>' +
-      '<p>换个筛选条件，或者把搜索词清空试试。</p>' +
-      '<div class="empty-actions"><button class="btn" type="button" data-act="reset">显示全部任务</button></div>';
+      '<h2>没有匹配的任务</h2>' +
+      '<p>换一个搜索关键词试试。</p>' +
+      '<div class="empty-actions"><button class="btn" type="button" data-act="clear-search">清空搜索</button></div>';
   }
 
   function render(){
@@ -789,12 +836,13 @@
     var tasks = visibleTasks();
     var list = $('#list');
     var empty = $('#empty');
-    list.innerHTML = tasks.map(function(t, i){ return cardHTML(t, i); }).join('');
+    list.innerHTML = tasks.map(function(t, i){ return cardHTML(t, i, tasks.length); }).join('');
 
     if (!state.tasks.length) {
       list.hidden = true; empty.hidden = false; empty.innerHTML = emptyHTML('first');
     } else if (!tasks.length) {
-      list.hidden = true; empty.hidden = false; empty.innerHTML = emptyHTML('filter');
+      list.hidden = true; empty.hidden = false;
+      empty.innerHTML = emptyHTML(query.trim() ? 'search' : (filter === 'active' ? 'no-active' : 'no-done'));
     } else {
       list.hidden = false; empty.hidden = true;
     }
@@ -828,7 +876,7 @@
 
   function renderTabs(){
     var s = statsData();
-    var counts = { all: s.total, active: s.active, overdue: s.overdue, done: s.done };
+    var counts = { active: s.active, done: s.done };
     $$('.tab').forEach(function(tab){
       tab.classList.toggle('active', tab.dataset.filter === filter);
       var n = $('.n', tab);
@@ -901,6 +949,85 @@
     editingId = null;
   }
 
+  /* ---------------- manual order ---------------- */
+  function moveTaskStep(id, delta){
+    var t = getTask(id);
+    if (!t) return;
+    var active = state.tasks.filter(function(x){ return eff(x) < 100; })
+      .sort(function(a, b){ return (a.order - b.order) || (a.createdAt - b.createdAt); });
+    var i = active.indexOf(t);
+    var j = i + delta;
+    if (i < 0 || j < 0 || j >= active.length) return;
+    active.splice(i, 1);
+    active.splice(j, 0, t);
+    var done = state.tasks.filter(function(x){ return eff(x) >= 100; })
+      .sort(function(a, b){ return (a.order - b.order) || (a.createdAt - b.createdAt); });
+    active.forEach(function(x, k){ x.order = k; });
+    done.forEach(function(x, k){ x.order = active.length + k; });
+    render();
+    scheduleSave();
+  }
+
+  /* ---------------- completion confirmation ---------------- */
+  function openCompleteConfirm(task, revert){
+    pendingCompletion = { taskId: task.id, revert: revert };
+    confirmMode = 'ask';
+    $('#confirmTitle').textContent = '确认任务已经完成吗？';
+    $('#confirmText').textContent = '「' + task.title + '」';
+    $('#confirmNo').hidden = false;
+    $('#confirmYes').textContent = '是';
+    $('#confirmOverlay').hidden = false;
+    document.body.classList.add('locked');
+    setTimeout(function(){ $('#confirmYes').focus(); }, 30);
+  }
+  function showCompletionCongrats(task){
+    confirmMode = 'done';
+    pendingCompletion = null;
+    $('#confirmTitle').textContent = '🎉 恭喜你，完成任务加一';
+    $('#confirmText').textContent = '「' + task.title + '」已归入「已完成」。';
+    $('#confirmNo').hidden = true;
+    $('#confirmYes').textContent = '好的';
+    $('#confirmOverlay').hidden = false;
+    document.body.classList.add('locked');
+    setTimeout(function(){ $('#confirmYes').focus(); }, 30);
+  }
+  function closeConfirm(){
+    $('#confirmOverlay').hidden = true;
+    if ($('#overlay').hidden) document.body.classList.remove('locked');
+    pendingCompletion = null;
+    confirmMode = 'ask';
+  }
+  function askCompletionIfNeeded(task, before, revert){
+    if (before < 100 && eff(task) >= 100) {
+      openCompleteConfirm(task, revert);
+      return true;
+    }
+    return false;
+  }
+  function handleConfirmYes(){
+    if (confirmMode === 'done') { closeConfirm(); return; }
+    var pc = pendingCompletion;
+    if (!pc) { closeConfirm(); return; }
+    var task = getTask(pc.taskId);
+    if (task && task.manual) task.progress = 100;
+    closeConfirm();
+    render();
+    scheduleSave();
+    if (task) setTimeout(function(){ showCompletionCongrats(task); }, 0);
+  }
+  function handleConfirmNo(){
+    if (confirmMode === 'done') { closeConfirm(); return; }
+    var pc = pendingCompletion;
+    if (!pc) { closeConfirm(); return; }
+    if (pc.revert) pc.revert();
+    closeConfirm();
+    render();
+    scheduleSave();
+    toast('已退回 90%');
+  }
+  $('#confirmYes').addEventListener('click', handleConfirmYes);
+  $('#confirmNo').addEventListener('click', handleConfirmNo);
+
   /* ---------------- events ---------------- */
   document.addEventListener('click', function(e){
     var tab = e.target.closest('.tab');
@@ -931,8 +1058,23 @@
           toast('已载入示例，可随意改或删除');
           return;
         case 'reset':
-          filter = 'all'; query = ''; $('#search').value = '';
+          filter = 'active'; query = ''; $('#search').value = '';
           render();
+          return;
+        case 'goto-done':
+          filter = 'done'; render();
+          return;
+        case 'goto-active':
+          filter = 'active'; render();
+          return;
+        case 'clear-search':
+          query = ''; $('#search').value = ''; render();
+          return;
+        case 'move-up':
+          if (task) moveTaskStep(task.id, -1);
+          return;
+        case 'move-down':
+          if (task) moveTaskStep(task.id, 1);
           return;
         case 'edit':
           if (task) openModal(task.id);
@@ -963,9 +1105,15 @@
         case 'mode':
           if (!task) return;
           var shown = eff(task);
+          var oldManual = task.manual;
+          var oldProgress = task.progress;
           task.manual = !task.manual;
           task.progress = shown;
           render(); scheduleSave();
+          askCompletionIfNeeded(task, shown, function(){
+            task.manual = oldManual;
+            task.progress = oldProgress;
+          });
           return;
         case 'add-sub-toggle':
           if (!card) return;
@@ -985,15 +1133,20 @@
           for (var i = 0; i < task.subtasks.length; i++) if (task.subtasks[i].id === subEl.dataset.sub) subTask = task.subtasks[i];
           if (!subTask) return;
           if (confirm('删除小任务「' + subTask.title + '」？')) {
+            var before = eff(task);
             task.subtasks = task.subtasks.filter(function(s){ return s.id !== subTask.id; });
             task.progress = task.subtasks.length ? (task.manual ? task.progress : avgProgress(task)) : task.progress;
             render(); scheduleSave();
+            askCompletionIfNeeded(task, before, function(){ task.manual = true; task.progress = 90; });
           }
           return;
       }
     }
 
     if (e.target.id === 'overlay') closeModal();
+    if (e.target.id === 'confirmOverlay') {
+      if (confirmMode === 'ask') handleConfirmNo(); else closeConfirm();
+    }
   });
 
   document.addEventListener('input', function(e){
@@ -1008,9 +1161,14 @@
     if (act === 'task-range' || act === 'task-num') {
       if (el.value === '') return;
       var val = clamp(el.value);
+      var before = eff(task);
       task.manual = true;
       applyTaskProgress(card, task, val);
       renderStats(); renderTabs();
+      askCompletionIfNeeded(task, before, function(){
+        task.manual = true;
+        task.progress = 90;
+      });
       scheduleSave();
       return;
     }
@@ -1020,6 +1178,7 @@
       var sub = null;
       for (var i = 0; i < task.subtasks.length; i++) if (task.subtasks[i].id === subEl.dataset.sub) sub = task.subtasks[i];
       if (!sub) return;
+      var before = eff(task);
       sub.progress = clamp(el.value);
       var fill = $('.pbar > i', subEl);
       if (fill) fill.style.width = sub.progress + '%';
@@ -1031,6 +1190,10 @@
         refreshBadge(card, task);
       }
       renderStats(); renderTabs();
+      askCompletionIfNeeded(task, before, function(){
+        task.manual = true;
+        task.progress = 90;
+      });
       scheduleSave();
       return;
     }
@@ -1126,6 +1289,7 @@
         note: note,
         progress: 0,
         manual: false,
+        order: nextOrder(),
         color: nextColor(),
         createdAt: Date.now(),
         subtasks: []
@@ -1135,7 +1299,12 @@
   });
 
   document.addEventListener('keydown', function(e){
-    if (e.key === 'Escape' && !$('#overlay').hidden) closeModal();
+    if (e.key !== 'Escape') return;
+    if (!$('#confirmOverlay').hidden) {
+      if (confirmMode === 'ask') handleConfirmNo(); else closeConfirm();
+      return;
+    }
+    if (!$('#overlay').hidden) closeModal();
   });
 
   $('#search').addEventListener('input', function(e){
